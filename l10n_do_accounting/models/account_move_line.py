@@ -36,8 +36,11 @@ class AccountMoveLine(models.Model):
                 )
 
     def _get_l10n_do_line_amounts(self):
-        group_itbis = self.env.ref("account.%s_tax_group_itbis" % self.company_id.id)
-        group_isr = self.env.ref("account.%s_tax_group_isr" % self.company_id.id)
+        # An invoice without lines gives an empty recordset here, so fall back
+        # to the environment company (set by the move) instead of company False.
+        company = self.company_id[:1] or self.env.company
+        group_itbis = self.env.ref("account.%s_tax_group_itbis" % company.id)
+        group_isr = self.env.ref("account.%s_tax_group_isr" % company.id)
 
         tax_lines = self.filtered(
             lambda x: x.tax_group_id.id
