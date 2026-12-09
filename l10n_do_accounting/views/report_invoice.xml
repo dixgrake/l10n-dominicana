@@ -267,8 +267,11 @@
         </xpath>
 
         <xpath expr="//div[@id='right-elements']/.." position="after">
-            <div class="row">
-                <div>
+            <!-- The stamp (QR + security code + sign date) must never be split
+                 across pages: if it does not fit, the whole block moves on. -->
+            <div id="l10n_do_electronic_stamp_block" class="row"
+                 style="page-break-inside: avoid; overflow: hidden; margin-bottom: 1rem;">
+                <div style="page-break-inside: avoid;">
                     <div t-if="o.l10n_do_electronic_stamp" class="col-6" style="display: inline-block">
                         <div>
                             <img alt="Barcode" t-att-src="'/report/barcode/?barcode_type=QR&amp;width=100&amp;height=100&amp;value=' + o.l10n_do_electronic_stamp if o.l10n_do_electronic_stamp else ''"/>
@@ -294,12 +297,9 @@
                             <strong>Copia:</strong>
                             Vendedor
                         </span>
-                        <br/>
-                        <br/>
                     </div>
                 </div>
             </div>
-            <br/>
         </xpath>
 
         <!-- Total monto descuento en líneas -->
