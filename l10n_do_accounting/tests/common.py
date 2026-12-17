@@ -123,9 +123,12 @@ class L10nDOTestsCommon(AccountTestInvoicingCommon):
         ) as invoice_form:
             invoice_form.partner_id = data.get("partner", self.fiscal_partner)
             if "in_" not in invoice_type:
-                invoice_form.journal_id = data.get("journal", self.fiscal_sale_journal)
+                journal = data.get("journal", self.fiscal_sale_journal)
             else:
-                invoice_form.journal_id = self.fiscal_purchase_journal
+                journal = self.fiscal_purchase_journal
+            # Odoo hides the journal when there is only one to choose from.
+            if invoice_form.journal_id != journal:
+                invoice_form.journal_id = journal
             if data.get("invoice_date"):
                 invoice_form.invoice_date = data.get("invoice_date")
             if data.get("document_type"):
