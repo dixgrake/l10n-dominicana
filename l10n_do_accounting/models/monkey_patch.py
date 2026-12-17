@@ -8,43 +8,38 @@ class AccountMove(models.Model):
         "posted_before", "state", "journal_id", "date", "move_type", "origin_payment_id"
     )
     def _compute_name(self):
-        # Bypass para IDs temporales (NewId) - No pueden generar secuencias fiscales
-        # ya que los métodos SQL posteriores requieren IDs enteros reales
-        self = self.filtered(
-            lambda m: isinstance(m.id, int)
-        ).sorted(
-            lambda m: (m.date, m.ref or "", m._origin.id))
+        """Dominican fiscal documents keep the journal sequence in `name` and the NCF
+        in `l10n_do_fiscal_number`, while l10n_latam_invoice_document stores the
+        document number in `name`. So apply the `account` behavior to them, without
+        going through l10n_latam_invoice_document."""
+        l10n_do_moves = self.filtered(
+            lambda m: m.country_code == "DO" and m.l10n_latam_use_documents
+        )
+        super(AccountMove, self - l10n_do_moves)._compute_name()
 
-        for move in self:
+        for move in l10n_do_moves.sorted(
+            lambda m: (m.date, m.ref or "", m._origin.id)
+        ):
             if move.state == "cancel":
                 continue
 
-            move_has_name = move.name and move.name != "/"
-            if move_has_name or move.state != "posted":
-                if not move.posted_before and not move._sequence_matches_date():
-                    if move._get_last_sequence():
-                        move.name = False
-                        continue
-                else:
-                    if (
-                        move_has_name
-                        and move.posted_before
-                        or not move_has_name
-                        and move._get_last_sequence()
-                    ):
-                        continue
-            if move.date and (not move_has_name or not move._sequence_matches_date()):
+            if not move.posted_before and not move._sequence_matches_date():
+                move.name = False
+                continue
+
+            # Unsaved records cannot take a number: the sequence locks a table row
+            if move.state != "posted" or not isinstance(move.id, int):
+                continue
+
+            if move.date and (not move.name or move.name == "/"):
                 move._set_next_sequence()
 
-        self.filtered(lambda m: not m.name and not m.quick_edit_mode).name = "/"
-        self._inverse_name()
+            if (
+                move.l10n_latam_document_type_id
+                and not move.l10n_latam_manual_document_number
+                and not move.l10n_do_enable_first_sequence
+                and not move.l10n_do_fiscal_number
+            ):
+                move.with_context(is_l10n_do_seq=True)._set_next_sequence()
 
-        for move in self.filtered(
-            lambda x: x.country_code == "DO"
-            and x.l10n_latam_document_type_id
-            and not x.l10n_latam_manual_document_number
-            and not x.l10n_do_enable_first_sequence
-            and x.state == "posted"
-            and not x.l10n_do_fiscal_number
-        ):
-            move.with_context(is_l10n_do_seq=True)._set_next_sequence()
+        l10n_do_moves._inverse_name()

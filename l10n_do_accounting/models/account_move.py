@@ -2,14 +2,13 @@ import re
 from werkzeug import urls
 
 from odoo import models, fields, api, _
-from odoo.osv import expression
 from odoo.exceptions import ValidationError, UserError, AccessError
-from odoo.tools.sql import column_exists, create_column, drop_index, index_exists
+from odoo.tools import SQL
 
 
 class AccountMove(models.Model):
     _inherit = "account.move"
-    _rec_names_search = ["l10n_do_fiscal_number"]
+    _rec_names_search = ("name", "partner_id.name", "ref", "l10n_do_fiscal_number")
 
     _l10n_do_sequence_field = "l10n_do_fiscal_number"
     _l10n_do_sequence_fixed_regex = r"^(?P<prefix1>.*?)(?P<seq>\d{0,8})$"
@@ -124,80 +123,29 @@ class AccountMove(models.Model):
         "manually because a new expiration date was set on journal",
     )
 
-    _sql_constraints = [
-        (
-            "unique_l10n_do_fiscal_number_sales",
-            "",
-            "Another document with the same fiscal number already exists.",
-        ),
-        (
-            "unique_l10n_do_fiscal_number_purchase_manual",
-            "",
-            "Another document for the same partner with the same fiscal number already exists.",
-        ),
-        (
-            "unique_l10n_do_fiscal_number_purchase_internal",
-            "",
-            "Another document for the same partner with the same fiscal number already exists.",
-        ),
-    ]
-
-    def _auto_init(self):
-        if not index_exists(
-            self.env.cr, "account_move_unique_l10n_do_fiscal_number_sales"
-        ):
-            drop_index(
-                self.env.cr,
-                "account_move_unique_l10n_do_fiscal_number_purchase_manual",
-                self._table,
-            )
-            drop_index(
-                self.env.cr,
-                "account_move_unique_l10n_do_fiscal_number_purchase_internal",
-                self._table,
-            )
-
-            if not column_exists(self.env.cr, "account_move", "l10n_do_fiscal_number"):
-                create_column(
-                    self.env.cr, "account_move", "l10n_do_fiscal_number", "varchar"
-                )
-            if not column_exists(self.env.cr, "account_move", "l10n_latam_manual_document_number"):
-                create_column(
-                    self.env.cr, "account_move", "l10n_latam_manual_document_number", "varchar"
-                )
-
-            self.env.cr.execute(
-                """
-                CREATE UNIQUE INDEX account_move_unique_l10n_do_fiscal_number_sales
-                ON account_move(l10n_do_fiscal_number, company_id)
-                WHERE (l10n_latam_document_type_id IS NOT NULL
-                AND move_type NOT IN ('in_invoice', 'in_refund'))
-                AND l10n_do_fiscal_number <> '';
-                
-                CREATE UNIQUE INDEX account_move_unique_l10n_do_fiscal_number_purchase_manual
-                ON account_move(l10n_do_fiscal_number, commercial_partner_id, company_id)
-                WHERE (l10n_latam_document_type_id IS NOT NULL AND move_type IN ('in_invoice', 'in_refund')
-                AND l10n_latam_manual_document_number = 't')
-                AND l10n_do_fiscal_number <> '';
-                
-                CREATE UNIQUE INDEX account_move_unique_l10n_do_fiscal_number_purchase_internal
-                ON account_move(l10n_do_fiscal_number, company_id)
-                WHERE (l10n_latam_document_type_id IS NOT NULL AND move_type IN ('in_invoice', 'in_refund', 'in_receipt')
-                AND l10n_latam_manual_document_number = 'f')
-                AND l10n_do_fiscal_number <> '';
-            """
-            )
-        return super()._auto_init()
-
-    @api.model
-    def _name_search(self, name, domain=None, operator='ilike', limit=None, order=None):
-        if name:
-            domain = expression.AND([[
-                "|",
-                ("name", operator, name),
-                ("l10n_do_fiscal_number", operator, name),
-            ], domain])
-        return super()._name_search(name, domain, operator, limit, order)
+    _unique_l10n_do_fiscal_number_sales = models.UniqueIndex(
+        "(l10n_do_fiscal_number, company_id) "
+        "WHERE (l10n_latam_document_type_id IS NOT NULL "
+        "AND move_type NOT IN ('in_invoice', 'in_refund') "
+        "AND l10n_do_fiscal_number <> '')",
+        "Another document with the same fiscal number already exists.",
+    )
+    _unique_l10n_do_fiscal_number_purchase_manual = models.UniqueIndex(
+        "(l10n_do_fiscal_number, commercial_partner_id, company_id) "
+        "WHERE (l10n_latam_document_type_id IS NOT NULL "
+        "AND move_type IN ('in_invoice', 'in_refund') "
+        "AND l10n_latam_manual_document_number IS TRUE "
+        "AND l10n_do_fiscal_number <> '')",
+        "Another document for the same partner with the same fiscal number already exists.",
+    )
+    _unique_l10n_do_fiscal_number_purchase_internal = models.UniqueIndex(
+        "(l10n_do_fiscal_number, company_id) "
+        "WHERE (l10n_latam_document_type_id IS NOT NULL "
+        "AND move_type IN ('in_invoice', 'in_refund', 'in_receipt') "
+        "AND l10n_latam_manual_document_number IS FALSE "
+        "AND l10n_do_fiscal_number <> '')",
+        "Another document for the same partner with the same fiscal number already exists.",
+    )
 
     def _l10n_do_is_new_expiration_date(self):
         self.ensure_one()
@@ -286,9 +234,11 @@ class AccountMove(models.Model):
         """
         self.ensure_one()
 
-        return self.line_ids.filtered(
-            lambda line: line.currency_id == self.currency_id
-        )._get_l10n_do_line_amounts()
+        return (
+            self.line_ids.filtered(lambda line: line.currency_id == self.currency_id)
+            .with_company(self.company_id)
+            ._get_l10n_do_line_amounts()
+        )
 
     @api.depends(
         "company_id",
@@ -523,6 +473,15 @@ class AccountMove(models.Model):
             ("l10n_do_ncf_type", "=", False),
             ("l10n_do_ncf_type", "in", ncf_types),
         ]
+        # l10n_do ships its own e-CF document types (E31-E34). They duplicate the
+        # ones of this module but lack l10n_do_ncf_type, so never offer them.
+        core_document_types = [
+            document_type.id
+            for xmlid in ("ecf_31", "ecf_32", "ecf_33", "ecf_34")
+            if (document_type := self.env.ref(f"l10n_do.{xmlid}", False))
+        ]
+        if core_document_types:
+            domain.append(("id", "not in", core_document_types))
         codes = self.journal_id._get_journal_codes()
         if codes:
             domain.append(("code", "in", codes))
@@ -570,36 +529,6 @@ class AccountMove(models.Model):
             )
 
         return super(AccountMove, self)._onchange_partner_id()
-
-    def _reverse_move_vals(self, default_values, cancel=True):
-        ctx = self.env.context
-        amount = ctx.get("amount")
-        percentage = ctx.get("percentage")
-        refund_type = ctx.get("refund_type")
-        reason = ctx.get("reason")
-        l10n_do_ecf_modification_code = ctx.get("l10n_do_ecf_modification_code")
-
-        res = super(AccountMove, self)._reverse_move_vals(
-            default_values=default_values, cancel=cancel
-        )
-        if self.country_code != "DO":
-            return res
-
-        if self.country_code == "DO":
-            res["l10n_do_origin_ncf"] = self.l10n_do_fiscal_number or self.ref
-            res["l10n_do_ecf_modification_code"] = l10n_do_ecf_modification_code
-
-        if refund_type in ("percentage", "fixed_amount"):
-            price_unit = (
-                amount
-                if refund_type == "fixed_amount"
-                else self.amount_untaxed * (percentage / 100)
-            )
-            res["line_ids"] = False
-            res["invoice_line_ids"] = [
-                (0, 0, {"name": reason or _("Refund"), "price_unit": price_unit})
-            ]
-        return res
 
     @api.depends("l10n_latam_document_type_id", "journal_id")
     def _compute_l10n_latam_manual_document_number(self):
@@ -733,35 +662,30 @@ class AccountMove(models.Model):
         return super()._get_starting_sequence()
 
     def _get_last_sequence_domain(self, relaxed=False):
-        where_string, param = super(AccountMove, self)._get_last_sequence_domain(
-            relaxed
+        if not self.env.context.get("is_l10n_do_seq", False):
+            return super()._get_last_sequence_domain(relaxed)
+
+        # Fiscal numbers are shared by all the journals of the company and never
+        # reset, so the journal and date conditions of `name` do not apply here.
+        self.ensure_one()
+        condition = SQL(
+            "name != '/' AND company_id = %s AND l10n_latam_document_type_id = %s"
+            " AND l10n_do_sequence_prefix != ''",
+            self.company_id.id or None,
+            self.l10n_latam_document_type_id.id or 0,
         )
-
-        if self.l10n_latam_use_documents and self.country_code == "DO":
-            where_string = where_string.replace(
-                "AND sequence_prefix !~ %(anti_regex)s ", ""
+        if self.journal_id.refund_sequence:
+            condition = SQL(
+                "%s AND move_type %s ('out_refund', 'in_refund')",
+                condition,
+                SQL("IN") if self.is_refund() else SQL("NOT IN"),
             )
-        if self.env.context.get("is_l10n_do_seq", False):
-            where_string = where_string.replace("journal_id = %(journal_id)s AND", "")
-            where_string += (
-                " AND l10n_latam_document_type_id = %(l10n_latam_document_type_id)s AND"
-                " company_id = %(company_id)s AND l10n_do_sequence_prefix != ''"
-                " AND l10n_do_sequence_prefix IS NOT NULL"
-            )
-            if (
-                not self.l10n_latam_manual_document_number
-                and self.move_type != "in_refund"
-            ):
-                where_string += " AND move_type = %(move_type)s"
-                param["move_type"] = self.move_type
-            else:
-                where_string += " AND l10n_latam_manual_document_number = 'f'"
-
-            param["company_id"] = self.company_id.id or False
-            param["l10n_latam_document_type_id"] = (
-                self.l10n_latam_document_type_id.id or 0
-            )
-        return where_string, param
+        if (
+            not self.l10n_latam_manual_document_number
+            and self.move_type != "in_refund"
+        ):
+            return SQL("%s AND move_type = %s", condition, self.move_type)
+        return SQL("%s AND l10n_latam_manual_document_number IS FALSE", condition)
 
     @api.depends(lambda self: [self._l10n_do_sequence_field])
     def _compute_split_sequence(self):
@@ -791,38 +715,47 @@ class AccountMove(models.Model):
             raise ValidationError(
                 _("%s is not a stored field", self._l10n_do_sequence_field)
             )
-        where_string, param = self._get_last_sequence_domain(relaxed)
-        if self.id or self.id.origin:
-            where_string += " AND id != %(id)s "
-            param["id"] = self.id or self.id.origin
-
-        query = """
-            UPDATE {table} SET write_date = write_date WHERE id = (
-                SELECT id FROM {table}
-                {where_string}
-                AND l10n_do_sequence_prefix = (
-                SELECT l10n_do_sequence_prefix
-                FROM {table} {where_string}
-                ORDER BY id DESC LIMIT 1)
-                ORDER BY l10n_do_sequence_number DESC
-                LIMIT 1
-            )
-            RETURNING {field};
-        """.format(
-            table=self._table,
-            where_string=where_string,
-            field=self._l10n_do_sequence_field,
-        )
+        condition = self._get_last_sequence_domain(relaxed)
+        if self._origin.id:
+            condition = SQL("%s AND id != %s", condition, self._origin.id)
 
         self.flush_model(
             [
                 self._l10n_do_sequence_field,
+                "name",
+                "company_id",
+                "move_type",
+                "l10n_latam_document_type_id",
+                "l10n_latam_manual_document_number",
                 "l10n_do_sequence_number",
                 "l10n_do_sequence_prefix",
             ]
         )
-        self.env.cr.execute(query, param)
-        return (self.env.cr.fetchone() or [None])[0]
+        # The UPDATE locks the last document, so concurrent transactions cannot
+        # take the same fiscal number.
+        result = self.env.execute_query(
+            SQL(
+                """
+                UPDATE account_move SET write_date = write_date WHERE id = (
+                    SELECT id FROM account_move
+                    WHERE %(condition)s
+                    AND l10n_do_sequence_prefix = (
+                        SELECT l10n_do_sequence_prefix
+                        FROM account_move
+                        WHERE %(condition)s
+                        ORDER BY id DESC
+                        LIMIT 1
+                    )
+                    ORDER BY l10n_do_sequence_number DESC
+                    LIMIT 1
+                )
+                RETURNING %(field)s
+                """,
+                condition=condition,
+                field=SQL.identifier(self._l10n_do_sequence_field),
+            )
+        )
+        return result[0][0] if result else None
 
     def _get_sequence_format_param(self, previous):
         if not self.env.context.get("is_l10n_do_seq", False):

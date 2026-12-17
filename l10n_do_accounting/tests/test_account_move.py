@@ -915,3 +915,84 @@ class AccountMoveTest(common.L10nDOTestsCommon):
         self.assertEqual(
             sale_invoice_2_id.reversal_move_ids.l10n_do_fiscal_number, "B0400000002"
         )
+
+    def test_015_tax_groups_by_rate(self):
+        """
+        Odoo 20 has one tax group per ITBIS rate and a generic group for
+        withholdings: all of them must reach the fiscal amounts
+        """
+        taxes = self.env["account.tax"]
+        for xmlid in ("tax_16_sale", "ret_30_tax_moral_sale", "ret_5_income_gov"):
+            taxes |= self.env.ref("account.%s_%s" % (self.do_company.id, xmlid))
+        invoice = self._create_l10n_do_invoice(
+            data={"document_number": "B0100000001", "lines": [{"price_unit": 1000}]}
+        )
+        invoice.invoice_line_ids.tax_ids = taxes
+        amounts = invoice._get_l10n_do_amounts()
+        self.assertEqual(amounts["itbis_16_base_amount"], 1000)
+        self.assertEqual(amounts["itbis_16_tax_amount"], 160)
+        self.assertEqual(amounts["itbis_18_tax_amount"], 0)
+        self.assertEqual(amounts["itbis_withholding_amount"], 54)
+        self.assertEqual(amounts["isr_withholding_amount"], 50)
+        self.assertEqual(amounts["l10n_do_invoice_total"], 1160)
+
+    def test_016_itbis_amount_tax_included(self):
+        """The e-CF line ITBIS amount follows the tax mode of the invoice"""
+        self.do_company.l10n_do_ecf_issuer = True
+        invoice = self._create_l10n_do_invoice(
+            data={"document_number": "E310000000001", "lines": [{"price_unit": 118}]}
+        )
+        self.assertAlmostEqual(invoice.invoice_line_ids.l10n_do_itbis_amount, 21.24)
+        invoice.document_tax_mode = "tax_included"
+        self.assertAlmostEqual(invoice.invoice_line_ids.price_subtotal, 100)
+        self.assertAlmostEqual(invoice.invoice_line_ids.l10n_do_itbis_amount, 18)
+
+    def test_017_print_fiscal_invoice(self):
+        """The fiscal report renders for NCF, e-CF and empty invoices"""
+
+        def render(move):
+            return (
+                self.env["ir.actions.report"]
+                ._render_qweb_html("account.report_invoice", move.ids)[0]
+                .decode()
+            )
+
+        invoice = self._create_l10n_do_invoice(data={"document_number": "B0100000001"})
+        invoice._post()
+        html = render(invoice)
+        self.assertIn("B0100000001", html)
+        self.assertIn("Factura de Crédito Fiscal", html)
+        self.assertNotIn('name="company_address_list"', html)
+
+        empty_invoice = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.fiscal_partner.id,
+                "journal_id": self.fiscal_sale_journal.id,
+            }
+        )
+        self.assertIn("l10n_do_electronic_stamp_block", render(empty_invoice))
+
+        self.do_company.l10n_do_ecf_issuer = True
+        ecf_invoice = self._create_l10n_do_invoice(
+            data={"document_number": "E310000000001"}
+        )
+        ecf_invoice.write(
+            {
+                "l10n_do_ecf_security_code": "u83ac1",
+                "l10n_do_ecf_sign_date": fields.Datetime.now(),
+            }
+        )
+        ecf_invoice._post()
+        html = render(ecf_invoice)
+        self.assertIn("E310000000001", html)
+        self.assertIn("barcode_type=QR", html)
+        self.assertIn("Monto Gravado", html)
+
+    def test_018_search_by_fiscal_number(self):
+        """Invoices can be found by their fiscal number and by their name"""
+        invoice = self._create_l10n_do_invoice(data={"document_number": "B0100000777"})
+        invoice._post()
+        for term in ("B0100000777", invoice.name):
+            found = self.env["account.move"].name_search(term)
+            self.assertIn(invoice.id, [res[0] for res in found])

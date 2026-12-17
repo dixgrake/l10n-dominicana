@@ -12,6 +12,34 @@ class AccountMoveLine(models.Model):
         compute="_compute_totals",
     )
 
+    def _get_l10n_do_itbis_taxes(self, taxes):
+        """Filter the ITBIS taxes and ITBIS withholdings out of the given taxes.
+
+        Since Odoo 20 the chart of accounts has one tax group per ITBIS rate, and the
+        ITBIS withholdings belong to the generic withholding group. The single ITBIS
+        group is kept for databases created in previous versions.
+        """
+        chart_template = self.env["account.chart.template"].with_company(
+            self.company_id or self.env.company
+        )
+        itbis_groups = self.env["account.tax.group"]
+        for xmlid in (
+            "tax_group_itbis",
+            "tax_group_itbis_0",
+            "tax_group_itbis_tax_0",
+            "tax_group_itbis_16",
+            "tax_group_itbis_18",
+            "tax_group_itbis_retencion_30",
+            "tax_group_itbis_retencion_100",
+            "tax_group_ret",
+        ):
+            itbis_groups |= (
+                chart_template.ref(xmlid, raise_if_not_found=False) or itbis_groups
+            )
+        return taxes.filtered(
+            lambda t: t.amount_type != "group" and t.tax_group_id in itbis_groups
+        )
+
     @api.depends("quantity", "discount", "price_unit", "tax_ids", "currency_id")
     def _compute_totals(self):
         super(AccountMoveLine, self)._compute_totals()
@@ -20,36 +48,31 @@ class AccountMoveLine(models.Model):
                 line.l10n_do_itbis_amount = False
 
             if line.move_id.is_ecf_invoice:
-                line_itbis_taxes = line.tax_ids.filtered(
-                    lambda t: t.tax_group_id
-                    == self.env.ref("account.%s_tax_group_itbis" % line.company_id.id)
-                )
+                line_itbis_taxes = line._get_l10n_do_itbis_taxes(line.tax_ids)
                 price_unit = line.price_unit
                 if line.discount:
                     price_unit = price_unit - (price_unit * (line.discount / 100))
                 itbis_taxes_data = line_itbis_taxes.compute_all(
                     price_unit=price_unit,
                     quantity=line.quantity,
+                    document_tax_mode=line.move_id.document_tax_mode,
                 )
                 line.l10n_do_itbis_amount = sum(
                     [t["amount"] for t in itbis_taxes_data["taxes"]]
                 )
 
     def _get_l10n_do_line_amounts(self):
-        group_itbis = self.env.ref("account.%s_tax_group_itbis" % self.company_id.id)
-        group_isr = self.env.ref("account.%s_tax_group_isr" % self.company_id.id)
+        group_isr = (
+            self.env["account.chart.template"]
+            .with_company(self.company_id or self.env.company)
+            .ref("tax_group_isr")
+        )
+        itbis_taxes = self._get_l10n_do_itbis_taxes(self.tax_ids | self.tax_line_id)
 
-        tax_lines = self.filtered(
-            lambda x: x.tax_group_id.id
-            in [
-                group_itbis.id,
-                group_isr.id,
-            ]
+        itbis_tax_lines = self.filtered(lambda line: line.tax_line_id in itbis_taxes)
+        isr_tax_lines = self.filtered(
+            lambda line: line.tax_line_id.tax_group_id == group_isr
         )
-        itbis_tax_lines = tax_lines.filtered(
-            lambda line: line.tax_group_id == group_itbis
-        )
-        isr_tax_lines = tax_lines.filtered(lambda line: line.tax_group_id == group_isr)
 
         invoice_line_ids = self.filtered(lambda x: x.display_type == "product")
         taxed_lines = invoice_line_ids.filtered(
@@ -59,7 +82,7 @@ class AccountMoveLine(models.Model):
             lambda x: not x.tax_ids or any(tax for tax in x.tax_ids if not tax.amount)
         )
         itbis_taxed_lines = taxed_lines.filtered(
-            lambda line: group_itbis in line.tax_ids.mapped("tax_group_id")
+            lambda line: line.tax_ids & itbis_taxes
         )
         isr_taxed_lines = taxed_lines.filtered(
             lambda line: group_isr in line.tax_ids.mapped("tax_group_id")
@@ -139,9 +162,11 @@ class AccountMoveLine(models.Model):
         )
 
         if self.currency_id != self.company_id.currency_id:
-            rate = (self.currency_id + self.company_id.currency_id)._get_rates(
+            # Since Odoo 20 _get_rates returns the rate along with its date
+            rates = (self.currency_id + self.company_id.currency_id)._get_rates(
                 self.company_id, self.move_id.date
-            ).get(self.currency_id.id) or 1
+            )
+            rate = rates.get(self.currency_id.id, (1, None))[0] or 1
             currency_vals = {}
             for k, v in result.items():
                 currency_vals[k + "_currency"] = v / rate

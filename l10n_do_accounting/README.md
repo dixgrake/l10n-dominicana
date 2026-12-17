@@ -75,6 +75,11 @@ Los de Comprobantes de Compras, Gastos Menores y Pagos al Exterior son documento
 - **l10n_do** (Dominican Republic - Accounting) de Odoo
 - **l10n_latam_invoice_document** (LATAM Document) de Odoo
 
+## Notas de la versión 20.0
+
+- A partir de Odoo 20 el módulo `l10n_do` incluye sus propios tipos de documento e-CF (E31 a E34). Este módulo mantiene los suyos, que cubren todos los tipos de comprobantes, y no ofrece los de `l10n_do` en las facturas.
+- Por la misma razón, no debe usarse junto a `l10n_do_edi` (Odoo Enterprise), que trabaja con los tipos de documento de `l10n_do`.
+
 ## Créditos
 
 ### Autores
