@@ -55,7 +55,7 @@ jobs:
           docker run --rm --network host \
             -e HOST=localhost -e USER=odoo -e PASSWORD=odoo \
             -v "$GITHUB_WORKSPACE:/mnt/extra-addons:ro" \
-            "$ODOO_IMAGE" odoo -d test -i "$MODULES" --stop-after-init \
+            "$ODOO_IMAGE" odoo -d test -i "$MODULES" --stop-after-init --http-port 18069 \
             --test-tags "/${MODULES//,/,/}" 2>&1 | tee odoo.log
       - name: Check that the tests did run
         run: grep -E "0 failed, 0 error\(s\) of [1-9][0-9]* tests" odoo.log
