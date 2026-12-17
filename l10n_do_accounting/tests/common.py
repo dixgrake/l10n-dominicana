@@ -162,7 +162,7 @@ class L10nDOTestsCommon(AccountTestInvoicingCommon):
                                     company_tax_prefix + "ret_100_tax_person"
                                 ).id,
                                 self.env.ref(
-                                    company_tax_prefix + "ret_10_income_person"
+                                    company_tax_prefix + "ret_15_income_person"
                                 ).id,
                             ]
                         )

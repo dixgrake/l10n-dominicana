@@ -767,7 +767,7 @@ class AccountMoveTest(common.L10nDOTestsCommon):
             {
                 "base_amount": 100.0,
                 "exempt_amount": 0,
-                "isr_withholding_amount": 10.0,
+                "isr_withholding_amount": 15.0,
                 "isr_withholding_base_amount": 100.0,
                 "itbis_0_base_amount": 0,
                 "itbis_0_tax_amount": 0,
