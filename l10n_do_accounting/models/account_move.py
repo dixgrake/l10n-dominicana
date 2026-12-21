@@ -73,6 +73,10 @@ class AccountMove(models.Model):
 
     l10n_do_ncf_expiration_date = fields.Date(
         string="Valid until",
+        compute="_compute_l10n_do_ncf_expiration_date",
+        store=True,
+        readonly=False,
+        copy=False,
     )
     is_ecf_invoice = fields.Boolean(
         compute="_compute_is_ecf_invoice",
@@ -543,16 +547,26 @@ class AccountMove(models.Model):
                 move._is_l10n_do_manual_document_number()
             )
 
+        super(
+            AccountMove, self - l10n_do_recs_with_journal_id
+        )._compute_l10n_latam_manual_document_number()
+
+    @api.depends("l10n_latam_document_type_id", "journal_id")
+    def _compute_l10n_do_ncf_expiration_date(self):
+        for move in self:
+            if (
+                move.country_code != "DO"
+                or not move.journal_id.l10n_latam_use_documents
+                or not move.l10n_latam_document_type_id
+            ):
+                move.l10n_do_ncf_expiration_date = move.l10n_do_ncf_expiration_date
+                continue
             move.l10n_do_ncf_expiration_date = (
                 move.journal_id.l10n_do_document_type_ids.filtered(
                     lambda doc: doc.l10n_latam_document_type_id
                     == move.l10n_latam_document_type_id
-                ).l10n_do_ncf_expiration_date
+                )[:1].l10n_do_ncf_expiration_date
             )
-
-        super(
-            AccountMove, self - l10n_do_recs_with_journal_id
-        )._compute_l10n_latam_manual_document_number()
 
     def _is_l10n_do_manual_document_number(self):
         self.ensure_one()

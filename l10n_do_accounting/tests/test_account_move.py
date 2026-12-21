@@ -996,3 +996,26 @@ class AccountMoveTest(common.L10nDOTestsCommon):
         for term in ("B0100000777", invoice.name):
             found = self.env["account.move"].name_search(term)
             self.assertIn(invoice.id, [res[0] for res in found])
+
+    def test_019_expiration_date_set_on_create(self):
+        """The journal's expiration date is available right after create"""
+        document_type = self.env.ref("l10n_do_accounting.ecf_fiscal_client")
+        row = self.fiscal_sale_journal.l10n_do_document_type_ids.filtered(
+            lambda doc: doc.l10n_latam_document_type_id == document_type
+        )
+        row.l10n_do_ncf_expiration_date = "2027-12-31"
+        invoice = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "journal_id": self.fiscal_sale_journal.id,
+                "partner_id": self.fiscal_partner.id,
+                "l10n_latam_document_type_id": document_type.id,
+            }
+        )
+        self.assertEqual(str(invoice.l10n_do_ncf_expiration_date), "2027-12-31")
+
+        # A later change on the journal must not rewrite existing invoices
+        row.l10n_do_ncf_expiration_date = "2028-12-31"
+        self.env.invalidate_all()
+        self.assertFalse(invoice.l10n_latam_manual_document_number)
+        self.assertEqual(str(invoice.l10n_do_ncf_expiration_date), "2027-12-31")
